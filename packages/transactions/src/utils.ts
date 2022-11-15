@@ -1,7 +1,7 @@
 import { ethers, Signer, BigNumberish, utils } from 'ethers'
 import { walletContracts } from '@0xsequence/abi'
 import { WalletContext } from '@0xsequence/network'
-import { Transaction, TransactionRequest, Transactionish, TransactionEncoded, NonceDependency, SignedTransactions } from './types'
+import { Transaction, TransactionRequest, Transactionish, TransactionEncoded, NonceDependency, SignedTransactions, TransactionBundle, SignedTransactionBundle } from './types'
 import { subDigestOf } from '@0xsequence/utils'
 
 export const MetaTransactionsType = `tuple(
@@ -234,7 +234,6 @@ export function isSignedTransactions(cand: any): cand is SignedTransactions {
 }
 
 export async function fromTransactionish(
-  context: WalletContext,
   wallet: string,
   transaction: Transactionish
 ): Promise<Transaction[]> {
@@ -252,31 +251,46 @@ export async function fromTransactionish(
     stx = await toSequenceTransactions(wallet, [transaction])
   }
 
-  // If transaction is marked as expirable
-  // append expirable require
-  if ((<TransactionRequest>transaction).expiration) {
-    stx = makeExpirable(context, stx, (<TransactionRequest>transaction).expiration!)
-  }
-
-  // If transaction depends on another nonce
-  // append after nonce requirement
-  if ((<TransactionRequest>transaction).afterNonce) {
-    const after = (<TransactionRequest>transaction).afterNonce
-    stx = makeAfterNonce(
-      context,
-      stx,
-      (<NonceDependency>after).address
-        ? {
-            address: (<NonceDependency>after).address,
-            nonce: (<NonceDependency>after).nonce,
-            space: (<NonceDependency>after).space
-          }
-        : {
-            address: wallet,
-            nonce: <BigNumberish>after
-          }
-    )
-  }
-
   return stx
+}
+
+export function isTransactionBundle(cand: any): cand is TransactionBundle {
+  return (
+    cand !== undefined &&
+    cand.entrypoint !== undefined &&
+    cand.chainId !== undefined &&
+    cand.transactions !== undefined &&
+    cand.nonce !== undefined &&
+    cand.intent !== undefined &&
+    cand.intent.digest !== undefined &&
+    cand.intent.wallet !== undefined &&
+    Array.isArray(cand.transactions) &&
+    (<TransactionBundle>cand).transactions.reduce((p, c) => p && isSequenceTransaction(c), true)
+  )
+}
+
+export function isSignedTransactionBundle(cand: any): cand is SignedTransactionBundle {
+  return (
+    cand !== undefined &&
+    cand.signature !== undefined &&
+    cand.signature !== '' &&
+    isTransactionBundle(cand)
+  )
+}
+
+export function encodeBundleExecData(bundle: TransactionBundle): string {
+  const walletInterface = new ethers.utils.Interface(walletContracts.mainModule.abi)
+  return walletInterface.encodeFunctionData(walletInterface.getFunction('execute'),
+    isSignedTransactionBundle(bundle) ? [
+      // Signed transaction bundle has all 3 parameters
+      sequenceTxAbiEncode(bundle.transactions),
+      bundle.nonce,
+      bundle.signature
+    ] : [
+      // Unsigned bundle may be a GuestModule call, so signature and nonce are missing
+      sequenceTxAbiEncode(bundle.transactions),
+      0,
+      []
+    ]
+  )
 }
